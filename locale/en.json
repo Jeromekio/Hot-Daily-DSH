@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Hot Daily",
+    "description": "Shows trending topics inside DSH as a configurable entry: the session-header top-right button (default), the left sidebar, or the Settings page. Change the entry location on the plugin details page; only one entry is shown at a time, and all three open the same panel. Open a headline for a longer summary, filter by title or loaded summary, refresh, and open original links in a new window. The Host fetches data directly on this machine. Some sources may be temporarily unavailable (the Tencent News endpoint currently returns 404); source headings use short Latin codes."
+  }
+}

@@ -1,0 +1,154 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>索引</title>
+<style>
+html,body{margin:0;padding:0;background:#fbfbfb;color:#6b6f76;font:12px/1.75 "Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:820px;margin:0 auto;padding:18px 22px 60px}
+.hd{display:flex;align-items:baseline;gap:10px;border-bottom:1px solid #e8e8e8;padding-bottom:8px;margin-bottom:10px}
+.hd b{font-weight:600;color:#8a8f96;font-size:12px}
+.hd span{color:#b3b7bd;font-size:11px}
+#q{flex:1;min-width:120px;border:1px solid #e8e8e8;background:#fff;color:#6b6f76;font-size:12px;padding:3px 8px;outline:none}
+#q:focus{border-color:#d5d8dc}
+#r{cursor:pointer;color:#b3b7bd;font-size:11px;user-select:none;white-space:nowrap}
+#r:hover{color:#6b6f76}
+details{border-bottom:1px solid #f1f1f1}
+summary{cursor:pointer;list-style:none;padding:5px 0;color:#9a9fa6;font-size:12px;user-select:none}
+summary::-webkit-details-marker{display:none}
+summary:before{content:"+ ";color:#c4c8cd}
+details[open] summary:before{content:"– "}
+summary i{font-style:normal;color:#c9ccd1;margin-left:6px}
+ol{margin:0 0 8px;padding:0;list-style:none}
+li{padding:1px 0}
+li span{color:#c9ccd1;display:inline-block;width:22px}
+.t{color:#7d8288;text-decoration:none;cursor:pointer;display:inline-block;max-width:calc(100% - 26px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+.t:hover{color:#4a4f55}
+li.on .t{color:#4a4f55;white-space:normal}
+.x{display:none;margin:2px 0 6px 22px;padding:3px 0 3px 9px;border-left:2px solid #eee;white-space:normal;color:#9a9fa6;font-size:11.5px;line-height:1.7}
+li.on .x{display:block}
+.sm{color:#9a9fa6}
+.go{color:#8a8f96;border-bottom:1px dotted #d5d8dc;text-decoration:none}
+.go:hover{color:#4a4f55}
+.ft{margin-top:14px;color:#c9ccd1;font-size:11px}
+#s{color:#c9ccd1;font-size:11px;margin-left:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd"><b>索引</b><span id="d"></span><input id="q" type="search" placeholder="筛选…"><span id="r">刷新</span></div>
+<div id="list"></div>
+<div class="ft">点标题展开简介 · Esc 收起全部 · 链接新窗口打开<span id="s"></span></div>
+</div>
+<script>
+var DATA = /*__DATA__*/;
+var ORDER = [
+  ["weibo","微博"],["zhihu","知乎"],["toutiao","今日头条"],["tencent","腾讯新闻"],
+  ["xiaohongshu","小红书"],["douyin","抖音"],["baidu","百度"],["bilibili","B站"],
+  ["kuaishou","快手"],["zhihudaily","知乎日报"]
+];
+var box = document.getElementById('list');
+var q = document.getElementById('q');
+var live = location.protocol === 'http:' || location.protocol === 'https:';
+
+function total(){
+  return ORDER.reduce(function(a,p){ return a + (DATA[p[0]]||[]).length; }, 0);
+}
+function stamp(){
+  document.getElementById('d').textContent = (window.__STAMP || '') + ' · ' + total() + ' 条';
+}
+function note(t){ document.getElementById('s').textContent = t ? ' · ' + t : ''; }
+function nameOf(k){
+  for(var i=0;i<ORDER.length;i++) if(ORDER[i][0] === k) return ORDER[i][1];
+  return '';
+}
+
+function loadSummary(x, sm){
+  if (x.d) { sm.textContent = x.d; return; }
+  if (x._tried) { sm.textContent = '（该来源未提供简介）'; return; }
+  if (!live) { sm.textContent = '（未启动本地服务，无法获取简介）'; return; }
+  sm.textContent = '…';
+  fetch('/api/summary?u=' + encodeURIComponent(x.u) + '&t=' + encodeURIComponent(x.t))
+    .then(function(r){ return r.json(); })
+    .then(function(j){ x.d = j.d || ''; x._tried = true; sm.textContent = x.d || '（该来源未提供简介）'; })
+    .catch(function(){ x._tried = true; sm.textContent = '（简介获取失败）'; });
+}
+
+function render(kw){
+  box.innerHTML = '';
+  ORDER.forEach(function(p, idx){
+    var items = (DATA[p[0]] || []).filter(function(x){ return !kw || x.t.toLowerCase().indexOf(kw) > -1 || (x.d && x.d.toLowerCase().indexOf(kw) > -1); });
+    if(!items.length) return;
+    var d = document.createElement('details');
+    if(idx === 0 && !kw) d.open = true;
+    var s = document.createElement('summary');
+    s.textContent = p[1];
+    var n = document.createElement('i');
+    n.textContent = items.length;
+    s.appendChild(n);
+    d.appendChild(s);
+    var ol = document.createElement('ol');
+    items.forEach(function(x, i){
+      var li = document.createElement('li');
+      var sp = document.createElement('span');
+      sp.textContent = (i + 1);
+      var a = document.createElement('a');
+      a.className = 't'; a.textContent = x.t; a.title = x.t; a.href = 'javascript:void 0';
+      var x2 = document.createElement('div');
+      x2.className = 'x';
+      var sm = document.createElement('div');
+      sm.className = 'sm';
+      var go = document.createElement('a');
+      go.className = 'go'; go.href = x.u; go.target = '_blank'; go.rel = 'noopener noreferrer';
+      go.textContent = '查看详情';
+      x2.appendChild(sm); x2.appendChild(go);
+      a.addEventListener('click', function(){
+        if(li.classList.contains('on')) { li.classList.remove('on'); return; }
+        li.classList.add('on');
+        loadSummary(x, sm);
+      });
+      li.appendChild(sp); li.appendChild(a); li.appendChild(x2);
+      ol.appendChild(li);
+    });
+    d.appendChild(ol);
+    box.appendChild(d);
+  });
+  stamp();
+}
+
+q.addEventListener('input', function(){ render(this.value.trim().toLowerCase()); });
+document.addEventListener('keydown', function(e){
+  if(e.key === 'Escape'){
+    var ds = box.querySelectorAll('details');
+    for(var i=0;i<ds.length;i++) ds[i].open = false;
+    var on = box.querySelectorAll('li.on');
+    for(var j=0;j<on.length;j++) on[j].classList.remove('on');
+  }
+});
+
+document.getElementById('r').addEventListener('click', function(){
+  var r = this;
+  if(!live){ note('离线快照，无法刷新'); return; }
+  r.textContent = '刷新中…';
+  fetch('/api/hot?force=1')
+    .then(function(res){ return res.json(); })
+    .then(function(j){
+      if(j && !j.error){
+        DATA = j;
+        window.__STAMP = new Date().toLocaleDateString('zh-CN');
+        render(q.value.trim().toLowerCase());
+        var st = (j._stale || []).map(nameOf).filter(Boolean);
+        note('已更新 ' + new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}) + (st.length ? ' · ' + st.join('、') + '暂未更新' : ''));
+      }
+      else { note('刷新失败，显示快照'); }
+      r.textContent = '刷新';
+    })
+    .catch(function(){ r.textContent = '刷新'; note('刷新失败，显示快照'); });
+});
+
+window.__STAMP = "/*__STAMP__*/";
+render('');
+</script>
+</body>
+</html>

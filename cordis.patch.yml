@@ -1,0 +1,3 @@
+- insert:
+    - id: hot-index
+      name: '@local/dsh-hot-index'

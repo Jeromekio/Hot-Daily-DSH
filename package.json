@@ -1,0 +1,57 @@
+{
+  "name": "@local/dsh-hot-index",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Hot Daily: a configurable trending-topics panel plugin for DeepSeek Harness (DSH).",
+  "license": "MIT",
+  "author": "Jeromekio",
+  "homepage": "https://github.com/Jeromekio/Hot-Daily-DSH#readme",
+  "bugs": {
+    "url": "https://github.com/Jeromekio/Hot-Daily-DSH/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jeromekio/Hot-Daily-DSH.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "backend/server.js",
+    "backend/build.js",
+    "backend/template.html",
+    "backend/index.html",
+    "backend/package.json",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check backend/server.js && node --check backend/build.js"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5",
+    "node": ">=18"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    }
+  }
+}
