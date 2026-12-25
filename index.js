@@ -191,7 +191,10 @@ export function apply(ctx) {
     }
   }
 
-  ctx.inject(['connection'], scope => {
+  // connection.rpc.handle() mounts the channel on webServer, so both services
+  // must be active first. Without webServer the child fiber fails on cold start
+  // and the route is never registered, which surfaces as HTTP 405 in the panel.
+  ctx.inject(['connection', 'webServer'], scope => {
     scope.connection.rpc.handle(CHANNEL, handler);
   });
 }
