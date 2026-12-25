@@ -29,7 +29,7 @@ dsh plugin add github:Jeromekio/Hot-Daily-DSH
 ### From a prebuilt release tarball
 
 ```sh
-dsh plugin add https://github.com/Jeromekio/Hot-Daily-DSH/releases/download/v1.1.0/hot-daily-1.1.0.tgz
+dsh plugin add https://github.com/Jeromekio/Hot-Daily-DSH/releases/download/v1.1.1/hot-daily-1.1.1.tgz
 ```
 
 ### From the Desktop plugin manager
@@ -108,7 +108,7 @@ dsh plugin add github:Jeromekio/Hot-Daily-DSH
 或者安装预构建的 Release 包：
 
 ```sh
-dsh plugin add https://github.com/Jeromekio/Hot-Daily-DSH/releases/download/v1.1.0/hot-daily-1.1.0.tgz
+dsh plugin add https://github.com/Jeromekio/Hot-Daily-DSH/releases/download/v1.1.1/hot-daily-1.1.1.tgz
 ```
 
 桌面端也可以在插件管理页添加本仓库或 Release 包作为插件来源，启用 **Hot Daily**，然后在已有会话中点击标题栏的 **Hot Daily** 按钮。
