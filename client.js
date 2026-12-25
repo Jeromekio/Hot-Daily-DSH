@@ -302,6 +302,13 @@
       }
     }
 
+    function itemHref(item) {
+      const from = Array.isArray(item.from) ? item.from : [];
+      const source = from.find(name => name !== 'trending');
+      const direct = source && item.direct && safeHref(item.direct[source]);
+      return safeHref(item.u) || direct;
+    }
+
     function OpenHotButton({ sessionId, t, openHot }) {
       return h(React.Fragment, null,
         h(Styles),
@@ -546,7 +553,7 @@
       function itemView(item, index) {
         const url = item.u;
         const title = typeof item.t === 'string' ? item.t : '';
-        const href = safeHref(url);
+        const href = itemHref(item);
         const open = expanded.has(url);
         const key = url + ':' + index;
         return h('li', { key, className: 'hi-item', 'data-open': open ? 'true' : 'false' },

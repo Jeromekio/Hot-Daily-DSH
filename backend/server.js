@@ -1,4 +1,4 @@
-﻿// 低调热点索引 · 本地服务
+// 低调热点索引 · 本地服务
 // 用法: node server.js  然后打开 http://localhost:8791
 // 提供: 页面静态文件、/api/hot（刷新榜单）、/api/summary?u=（按需抓简介）
 const http = require('http');
@@ -10,9 +10,13 @@ const ROOT = __dirname;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
 const SLUGS = ['weibo', 'douyin', 'baidu', 'zhihu', 'bilibili', 'toutiao', 'xiaohongshu', 'kuaishou'];
 const HOT_TTL = 5 * 60 * 1000;
+const PROVIDER_MAX_AGE_MS = 30 * 60 * 1000;
+const TUNBANG_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const TRENDING_SHORTLINK = /^https?:\/\/trending\.cn\/go\/[A-Za-z0-9_-]+\/?$/i;
 
 let hotCache = { t: 0, d: null };
 const sumCache = new Map();
+const shortlinkCache = new Map();
 
 async function getText(url, timeout = 9000) {
   const ac = new AbortController();
@@ -59,6 +63,154 @@ function clean(s) {
 }
 
 // ---------- 榜单 ----------
+function normalizeUrl(value) {
+  if (typeof value !== 'string') return '';
+  try {
+    const u = new URL(value);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    u.hash = '';
+    u.hostname = u.hostname.toLowerCase();
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^utm_/i.test(key) || /^(spm|from|ref|share_token|share_source|is_from_webapp|sudaref)$/i.test(key)) {
+        u.searchParams.delete(key);
+      }
+    }
+    u.searchParams.sort();
+    const path = u.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+    return u.origin + path + (u.search ? u.search : '');
+  } catch (e) {
+    return '';
+  }
+}
+
+function normalizeTitle(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, '')
+    .replace(/^(热|新|沸|爆|独家|热议|荐|荐读)+/g, '');
+}
+
+function itemKey(item) {
+  const u = normalizeUrl(item.u);
+  const t = normalizeTitle(item.t);
+  let id = '';
+  let m;
+  if ((m = u.match(/bilibili\.com\/video\/(BV[0-9a-z]+)/i)) || (m = u.match(/b23\.tv\/(BV[0-9a-z]+)/i))) id = 'bv:' + m[1].toLowerCase();
+  else if ((m = u.match(/zhihu\.com\/(?:question|answer)\/(\d+)/i))) id = 'zh:' + m[1];
+  else if ((m = u.match(/toutiao\.com\/trending\/(\d+)/i))) id = 'tt:' + m[1];
+  else if ((m = u.match(/douyin\.com\/hot\/(\d+)/i))) id = 'dy:' + m[1];
+  else if ((m = u.match(/kuaishou\.com\/short-video\/([A-Za-z0-9_-]+)/i))) id = 'ks:' + m[1];
+  else if ((m = u.match(/news\.qq\.com\/rain\/a\/([A-Za-z0-9]+)/i))) id = 'qq:' + m[1];
+  else if ((m = u.match(/daily\.zhihu\.com\/story\/(\d+)/i))) id = 'zhrb:' + m[1];
+  else if ((m = u.match(/[?&]wd=([^&]+)/i))) id = 'wd:' + decodeURIComponent(m[1]).trim();
+  else if ((m = u.match(/[?&]q=([^&]+)/i))) id = 'q:' + decodeURIComponent(m[1]).replace(/^#|#$/g, '').trim();
+  else if (TRENDING_SHORTLINK.test(u)) id = 'short:' + u.split('/').pop();
+  return id || 't:' + t;
+}
+
+function similarity(a, b) {
+  const x = normalizeTitle(a);
+  const y = normalizeTitle(b);
+  if (!x || !y) return 0;
+  if (x === y || x.includes(y) || y.includes(x)) return 1;
+  if (x.length < 6 || y.length < 6) return 0;
+  const grams = (s) => {
+    const out = new Set();
+    for (let i = 0; i <= s.length - 3; i++) out.add(s.slice(i, i + 3));
+    return out;
+  };
+  const gx = grams(x), gy = grams(y);
+  let common = 0;
+  for (const g of gx) if (gy.has(g)) common++;
+  return common / Math.min(gx.size, gy.size);
+}
+
+function isFresh(updatedMs, maxAgeMs) {
+  if (!updatedMs || typeof updatedMs !== 'number') return false;
+  return Date.now() - updatedMs <= maxAgeMs && updatedMs <= Date.now() + 5 * 60 * 1000;
+}
+
+function buildItems(rows, sourceName, updatedMs) {
+  if (!Array.isArray(rows)) return [];
+  const fresh = isFresh(updatedMs, PROVIDER_MAX_AGE_MS);
+  const out = [];
+  rows.forEach(function (row, index) {
+    if (!row) return;
+    const t = clean(row.t);
+    const u = typeof row.u === 'string' ? row.u.trim() : '';
+    if (!t || !/^https?:\/\//i.test(u)) return;
+    const direct = TRENDING_SHORTLINK.test(u) ? {} : { [sourceName]: u };
+    out.push({
+      t: t,
+      u: u,
+      from: [sourceName],
+      rank: typeof row.rank === 'number' ? row.rank : index + 1,
+      ...(row.hot ? { hot: String(row.hot) } : {}),
+      ...(fresh ? { updated: Math.floor(updatedMs / 1000) } : {}),
+      ...(Object.keys(direct).length ? { direct: direct } : {}),
+    });
+  });
+  return out;
+}
+
+function mergeItems(lists) {
+  const merged = [];
+  const byId = new Map();
+  const priority = { newsnow: 0, official: 0, trending: 1, '60s': 2, tunbang: 3 };
+  for (const list of lists) {
+    for (const item of list) {
+      const key = itemKey(item);
+      const rankOf = (entry) => priority[entry.from[0]] ?? 9;
+      let existing = byId.get(key);
+      if (!existing) {
+        for (const candidate of merged) {
+          if (similarity(candidate.t, item.t) >= 0.78) {
+            existing = candidate;
+            break;
+          }
+        }
+      }
+      if (!existing) {
+        const clone = { ...item, from: [...item.from] };
+        merged.push(clone);
+        byId.set(key, clone);
+        continue;
+      }
+      const currentRank = rankOf(existing);
+      const nextRank = rankOf(item);
+      if (nextRank < currentRank || (nextRank === currentRank && item.rank < existing.rank)) {
+        existing.t = item.t;
+        existing.u = item.u;
+        existing.rank = item.rank;
+      }
+      if (item.hot && !existing.hot) existing.hot = item.hot;
+      if (item.updated && (!existing.updated || item.updated > existing.updated)) existing.updated = item.updated;
+      for (const name of item.from) if (!existing.from.includes(name)) existing.from.push(name);
+      if (item.direct) {
+        if (!existing.direct) existing.direct = {};
+        for (const name of Object.keys(item.direct)) if (!existing.direct[name]) existing.direct[name] = item.direct[name];
+      }
+    }
+  }
+  // Prefer direct links over our own redirect shortlink when both survive.
+  const all = lists.flat();
+  for (const item of merged) {
+    if (!TRENDING_SHORTLINK.test(item.u)) continue;
+    const direct = all.find(x => x.from[0] !== 'trending' && !TRENDING_SHORTLINK.test(x.u) && itemKey(x) === itemKey(item));
+    if (direct) item.u = direct.u;
+  }
+  for (const item of merged) {
+    if (TRENDING_SHORTLINK.test(item.u) || !item.direct || !item.direct[item.from[0]]) continue;
+    item.u = item.direct[item.from[0]];
+    for (const name of Object.keys(item.direct)) {
+      if (name !== item.from[0] && !item.from.includes(name)) item.from.push(name);
+    }
+  }
+  merged.sort((a, b) => a.rank - b.rank);
+  return merged.slice(0, 60);
+}
+
 async function fetchTunbang(slug) {
   const html = await getText('https://tunbang.com/hot/' + slug + '/');
   const rx = /<a class="row-title" href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
@@ -68,23 +220,92 @@ async function fetchTunbang(slug) {
     const t = clean(m[2]);
     if (t) list.push({ t: t, u: m[1].replace(/&amp;/g, '&') });
   }
-  return list;
+  // tunbang embeds a snapshot timestamp like "2026-11-30 11:00（25 天前）".
+  let updatedMs = 0;
+  const stamp = html.match(/(20\d{2})[-年/](\d{1,2})[-月/](\d{1,2})\s+(\d{1,2}):(\d{2})（\d+\s*天前）/);
+  if (stamp) {
+    const d = new Date(Number(stamp[1]), Number(stamp[2]) - 1, Number(stamp[3]), Number(stamp[4]), Number(stamp[5]));
+    updatedMs = d.getTime();
+  } else {
+    const fresh = /（\d+\s*分钟前）/i.test(html);
+    updatedMs = fresh ? Date.now() : 0;
+  }
+  return { items: buildItems(list, 'tunbang', updatedMs), updatedMs: updatedMs, fresh: isFresh(updatedMs, TUNBANG_MAX_AGE_MS) };
+}
+
+async function fetchNewsNow(id) {
+  const j = await getJSON('https://newsnow.busiyi.world/api/s?id=' + encodeURIComponent(id));
+  const rows = (j.items || []).map(function (it) {
+    return { t: it.title, u: it.url || it.mobileUrl, hot: it.extra && (it.extra.info || it.extra.hot) };
+  });
+  return { items: buildItems(rows, 'newsnow', j.updatedTime), updatedMs: j.updatedTime || 0, fresh: isFresh(j.updatedTime, PROVIDER_MAX_AGE_MS) };
+}
+
+async function fetchTrending(id) {
+  const j = await getJSON('https://trending.cn/api/board/' + encodeURIComponent(id));
+  const d = j.data || {};
+  const updatedMs = d.updated ? Number(d.updated) * 1000 : 0;
+  const rows = (d.items || []).map(function (it) {
+    return { t: it.title, u: it.url, rank: it.rank, hot: it.hot };
+  });
+  return { items: buildItems(rows, 'trending', updatedMs), updatedMs: updatedMs, fresh: isFresh(updatedMs, PROVIDER_MAX_AGE_MS) };
+}
+
+async function fetch60s(path) {
+  const j = await getJSON('https://60s.viki.moe' + path);
+  const data = Array.isArray(j.data) ? j.data : (j.data && Array.isArray(j.data.data) ? j.data.data : []);
+  const rows = data.map(function (it) {
+    return { t: it.title, u: it.url || it.link, hot: it.hot_value || it.hot };
+  });
+  return { items: buildItems(rows, '60s', Date.now()), updatedMs: Date.now(), fresh: true };
+}
+
+async function fetchOfficialBaidu() {
+  const html = await getText('https://top.baidu.com/board?tab=realtime');
+  const rows = [];
+  const rx = /"url":"([^"]+)"[\s\S]{0,600}?"word":"([^"]+)"/g;
+  let m;
+  while ((m = rx.exec(html))) {
+    const u = m[1].replace(/\\\//g, '/');
+    const title = clean(m[2].replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))));
+    if (title && /^https?:\/\//i.test(u)) rows.push({ t: title, u: u });
+  }
+  return { items: buildItems(rows, 'official', Date.now()), updatedMs: Date.now(), fresh: true };
+}
+
+async function fetchOfficialBilibili() {
+  const j = await getJSON('https://api.bilibili.com/x/web-interface/ranking/v2');
+  const rows = ((j.data && j.data.list) || []).map(function (it, i) {
+    return { t: it.title, u: it.short_link_v2 || ('https://www.bilibili.com/video/' + it.bvid), rank: i + 1, hot: it.stat && it.stat.view };
+  });
+  return { items: buildItems(rows, 'official', Date.now()), updatedMs: Date.now(), fresh: true };
 }
 
 async function fetchTencent() {
-  try {
-    const j = await getJSON('https://i.news.qq.com/gw/pc_hot_ranking_list?modules=hotRankingNews');
-    const items = (j.data && j.data.hotRankingNews && j.data.hotRankingNews.items) || [];
-    return items.map(function (it) { return { t: clean(it.title), u: it.url }; }).filter(function (x) { return x.t && x.u; });
-  } catch (e) { return []; }
+  const j = await getJSON('https://i.news.qq.com/gw/pc_hot_ranking_list?modules=hotRankingNews');
+  const items = (j.data && j.data.hotRankingNews && j.data.hotRankingNews.items) || [];
+  const rows = items.map(function (it) { return { t: clean(it.title), u: it.url }; });
+  return { items: buildItems(rows, 'official', Date.now()), updatedMs: Date.now(), fresh: true };
 }
 
 async function fetchZhihuDaily() {
-  try {
-    const j = await getJSON('https://daily.zhihu.com/api/4/news/latest');
-    return (j.stories || []).map(function (s) { return { t: clean(s.title), u: s.url }; }).filter(function (x) { return x.t && x.u; });
-  } catch (e) { return []; }
+  const j = await getJSON('https://daily.zhihu.com/api/4/news/latest');
+  const rows = (j.stories || []).map(function (s) { return { t: clean(s.title), u: s.url }; });
+  return { items: buildItems(rows, 'official', Date.now()), updatedMs: Date.now(), fresh: true };
 }
+
+const PROVIDERS = {
+  weibo: [() => fetchNewsNow('weibo'), () => fetchTrending('weibo'), () => fetch60s('/v2/weibo'), () => fetchTunbang('weibo')],
+  douyin: [() => fetchNewsNow('douyin'), () => fetchTrending('douyin'), () => fetch60s('/v2/douyin'), () => fetchTunbang('douyin')],
+  baidu: [fetchOfficialBaidu, () => fetchTrending('baidu'), () => fetchNewsNow('baidu'), () => fetch60s('/v2/baidu/hot'), () => fetchTunbang('baidu')],
+  zhihu: [() => fetchNewsNow('zhihu'), () => fetchTrending('zhihu'), () => fetch60s('/v2/zhihu'), () => fetchTunbang('zhihu')],
+  bilibili: [fetchOfficialBilibili, () => fetchTrending('bilibili'), () => fetchNewsNow('bilibili'), () => fetch60s('/v2/bili'), () => fetchTunbang('bilibili')],
+  toutiao: [() => fetchNewsNow('toutiao'), () => fetchTrending('toutiao'), () => fetch60s('/v2/toutiao'), () => fetchTunbang('toutiao')],
+  xiaohongshu: [() => fetch60s('/v2/rednote'), () => fetchTunbang('xiaohongshu')],
+  kuaishou: [() => fetchTrending('kuaishou'), () => fetch60s('/v2/kuaishou'), () => fetchTunbang('kuaishou')],
+  tencent: [() => fetchTrending('tencent-news'), () => fetchNewsNow('tencent'), fetchTencent],
+  zhihudaily: [fetchZhihuDaily],
+};
 
 // 某来源抓取失败时沿用上次数据（启动时用页面内置快照做种子），并标记为未更新
 const lastGood = {};
@@ -97,24 +318,39 @@ function seedFromPage() {
   } catch (e) { /* 没有快照就空着 */ }
 }
 
-async function buildHot() {
-  const out = {};
-  const results = await Promise.all(SLUGS.map(function (s) {
-    return fetchTunbang(s).catch(function () { return []; });
-  }));
-  SLUGS.forEach(function (s, i) { out[s] = results[i]; });
-  out.tencent = await fetchTencent();
-  out.zhihudaily = await fetchZhihuDaily();
+async function fetchKey(key) {
+  const providers = PROVIDERS[key] || [];
+  const results = await Promise.all(providers.map(fn => Promise.resolve().then(fn).catch(() => null)));
+  const freshLists = [];
+  const staleLists = [];
+  for (const r of results) {
+    if (!r || !Array.isArray(r.items) || !r.items.length) continue;
+    if (r.fresh) freshLists.push(r.items);
+    else staleLists.push(r.items);
+  }
+  const active = mergeItems(freshLists);
+  if (active.length) return { items: active, stale: false };
+  const fallback = mergeItems(staleLists);
+  if (fallback.length) return { items: fallback, stale: true };
+  return { items: [], stale: false };
+}
 
+async function buildHot() {
+  const keys = Object.keys(PROVIDERS);
+  const results = await Promise.all(keys.map(k => fetchKey(k)));
+  const out = {};
   const stale = [];
-  Object.keys(out).forEach(function (k) {
-    if (out[k] && out[k].length) {
-      lastGood[k] = out[k];
+  keys.forEach(function (k, i) {
+    const r = results[i];
+    if (r.items.length && !r.stale) {
+      lastGood[k] = r.items;
+      out[k] = r.items;
     } else if (lastGood[k] && lastGood[k].length) {
       out[k] = lastGood[k];
       stale.push(k);
     } else {
-      out[k] = [];
+      out[k] = r.items;
+      if (r.stale) stale.push(k);
     }
   });
   out._stale = stale;
@@ -419,17 +655,52 @@ async function bingSummary(title, budget) {
 // 这些站点直连只能拿到站点通用简介（噪声），直接走搜索兜底
 const NO_META = /kuaishou\.com|douyin\.com|weibo\.com|toutiao\.com|xiaohongshu\.com|baidu\.com/;
 
+async function resolveShortlink(url) {
+  if (!TRENDING_SHORTLINK.test(url) || shortlinkCache.has(url)) return shortlinkCache.get(url) || '';
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 7000);
+  try {
+    const r = await fetch(url, {
+      redirect: 'manual',
+      signal: ac.signal,
+      headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
+    });
+    const location = r.headers.get('location') || '';
+    const target = /^https?:\/\//i.test(location) ? location : '';
+    if (target) shortlinkCache.set(url, target);
+    return target;
+  } catch (e) {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function summaryCacheKey(u, title) {
+  return normalizeUrl(u) + '\n' + normalizeMatch(title).slice(0, 12);
+}
+
 async function summaryOf(u, title) {
-  if (sumCache.has(u)) return sumCache.get(u);
+  const cacheKey = summaryCacheKey(u, title);
+  if (sumCache.has(cacheKey)) return sumCache.get(cacheKey);
+  const resolved = await resolveShortlink(u);
+  const target = resolved || u;
+  if (resolved) {
+    const directKey = summaryCacheKey(target, title);
+    if (sumCache.has(directKey)) {
+      sumCache.set(cacheKey, sumCache.get(directKey));
+      return sumCache.get(cacheKey);
+    }
+  }
   const parts = [];
   let host = '';
-  try { host = new URL(u).hostname; } catch (e) { host = ''; }
+  try { host = new URL(target).hostname; } catch (e) { host = ''; }
 
   try {
     if (NO_META.test(host)) {
       // 直连通常只能拿到站点通用简介，下面直接走搜索
     } else if (/b23\.tv|bilibili\.com/.test(host)) {
-      const r = await fetch(u, { redirect: 'follow', headers: { 'User-Agent': UA } });
+      const r = await fetch(target, { redirect: 'follow', headers: { 'User-Agent': UA } });
       const bv = (r.url.match(/BV[0-9A-Za-z]+/) || [])[0];
       if (bv) {
         const j = await getJSON('https://api.bilibili.com/x/web-interface/view?bvid=' + bv);
@@ -442,7 +713,7 @@ async function summaryOf(u, title) {
         if (v.desc) parts.push(String(v.desc).replace(/\r\n/g, '\n').trim());
       }
     } else if (/daily\.zhihu\.com/.test(host)) {
-      const id = (u.match(/story\/(\d+)/) || [])[1];
+      const id = (target.match(/story\/(\d+)/) || [])[1];
       if (id) {
         const j = await getJSON('https://daily.zhihu.com/api/4/news/' + id);
         const body = String(j.body || '');
@@ -456,7 +727,7 @@ async function summaryOf(u, title) {
         else if (j.title) parts.push(String(j.title));
       }
     } else {
-      const html = await getText(u);
+      const html = await getText(target);
       parts.push(...metaDescriptions(html));
       parts.push(...articleParagraphs(html));
     }
@@ -518,7 +789,10 @@ async function summaryOf(u, title) {
   }
   if (d.length < 12) d = '';
   // 不缓存空结果：源站偶尔超时或改版后，用户仍可在面板里重试，不必重开插件。
-  if (d) sumCache.set(u, d);
+  if (d) {
+    sumCache.set(cacheKey, d);
+    if (resolved) sumCache.set(summaryCacheKey(target, title), d);
+  }
   return d;
 }
 

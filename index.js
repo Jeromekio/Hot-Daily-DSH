@@ -139,7 +139,7 @@ export function apply(ctx) {
     for (const key of SOURCE_KEYS) {
       const items = cache.data[key];
       if (!Array.isArray(items)) continue;
-      const found = items.find(item => item && item.u === url);
+      const found = items.find(item => item && (item.u === url || (item.direct && Object.values(item.direct).includes(url))));
       if (found) return found;
     }
     return undefined;
@@ -178,7 +178,7 @@ export function apply(ctx) {
         if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
           return failure('hot-index/invalid-url', 'Only http(s) links can be summarized.');
         }
-        const summary = await hotlist.summaryOf(item.u, item.t);
+        const summary = await hotlist.summaryOf(url, item.t);
         return { ok: true, value: { d: summary || '' } };
       }
       return failure('hot-index/not-found', 'Unknown Hot Daily endpoint.');
