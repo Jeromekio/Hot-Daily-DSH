@@ -309,6 +309,23 @@
       return safeHref(item.u) || direct;
     }
 
+    function toggleExpandedItem(previous, groupKey, url) {
+      const next = new Map(previous);
+      const openUrls = new Set(next.get(groupKey) || []);
+      if (openUrls.has(url)) openUrls.delete(url);
+      else openUrls.add(url);
+      if (openUrls.size > 0) next.set(groupKey, openUrls);
+      else next.delete(groupKey);
+      return next;
+    }
+
+    function collapseExpandedGroup(previous, groupKey) {
+      if (!previous.has(groupKey)) return previous;
+      const next = new Map(previous);
+      next.delete(groupKey);
+      return next;
+    }
+
     function OpenHotButton({ sessionId, t, openHot }) {
       return h(React.Fragment, null,
         h(Styles),
@@ -400,7 +417,9 @@
       const [refreshing, setRefreshing] = useState(false);
       const [query, setQuery] = useState('');
       const [openGroups, setOpenGroups] = useState(() => new Set());
-      const [expanded, setExpanded] = useState(() => new Set());
+      // Expansion is scoped per source so collapsing WB never affects another
+      // open source, even if both lists happen to contain the same URL.
+      const [expanded, setExpanded] = useState(() => new Map());
       const [summaries, setSummaries] = useState({});
       const [notice, setNotice] = useState(null);
       const initializedGroups = useRef(false);
@@ -490,24 +509,25 @@
         }
       }
 
-      function toggleItem(item) {
+      function toggleItem(groupKey, item) {
         const url = item.u;
-        setExpanded(previous => {
-          const next = new Set(previous);
-          if (next.has(url)) next.delete(url);
-          else next.add(url);
-          return next;
-        });
+        setExpanded(previous => toggleExpandedItem(previous, groupKey, url));
         if (!summaries[url]) void loadSummary(url);
       }
 
       function toggleGroup(key) {
+        const closing = openGroups.has(key);
         setOpenGroups(previous => {
           const next = new Set(previous);
           if (next.has(key)) next.delete(key);
           else next.add(key);
           return next;
         });
+        // Collapse every expanded headline under a group when the group is
+        // closed. Loaded summaries stay cached for when a headline is reopened.
+        if (closing) {
+          setExpanded(previous => collapseExpandedGroup(previous, key));
+        }
       }
 
       function clearSearch() {
@@ -526,7 +546,7 @@
         if (expanded.size > 0) {
           event.preventDefault();
           event.stopPropagation();
-          setExpanded(new Set());
+          setExpanded(new Map());
         }
       }
 
@@ -550,11 +570,11 @@
           h('button', { type: 'button', className: 'hi-summary-retry', onClick: () => { void loadSummary(url); } }, t('summaryRetry')));
       }
 
-      function itemView(item, index) {
+      function itemView(groupKey, item, index) {
         const url = item.u;
         const title = typeof item.t === 'string' ? item.t : '';
         const href = itemHref(item);
-        const open = expanded.has(url);
+        const open = Boolean(expanded.get(groupKey) && expanded.get(groupKey).has(url));
         const key = url + ':' + index;
         return h('li', { key, className: 'hi-item', 'data-open': open ? 'true' : 'false' },
           h('div', { className: 'hi-row' },
@@ -564,7 +584,7 @@
               className: 'hi-title',
               title,
               'aria-expanded': open,
-              onClick: () => toggleItem(item),
+              onClick: () => toggleItem(groupKey, item),
             }, title),
             href ? h('a', {
               className: 'hi-link-icon',
@@ -646,7 +666,7 @@
                   t(source.codeKey), h('span', { className: 'hi-sr' }, ' — ' + t(source.labelKey))),
                 h('span', { className: 'hi-count' }, group.shown.length),
               ),
-              open ? h('ol', { className: 'hi-list' }, group.shown.map(itemView)) : null,
+              open ? h('ol', { className: 'hi-list' }, group.shown.map((item, index) => itemView(source.key, item, index))) : null,
             );
           }),
           h('p', { className: 'hi-foot' }, t('footnote')),
